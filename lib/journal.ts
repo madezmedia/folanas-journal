@@ -48,6 +48,83 @@ function isVisibleToPublic(visibility: unknown): boolean {
   return visibility !== 'draft';
 }
 
+// gray-matter parses YAML with js-yaml's default schema. An unquoted
+// YYYY-MM-DD scalar — the daily bot writes these into `date` and `tags` —
+// becomes a Date. React cannot render a Date, so one tag fails the whole
+// static build. Coerce scalars to strings before they reach a component.
+function yamlScalarToString(value: unknown): string | undefined {
+  if (value == null) return undefined;
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return undefined;
+    const iso = value.toISOString();
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return undefined;
+}
+
+function yamlStringList(value: unknown): string[] | undefined {
+  if (value == null) return undefined;
+  const items = Array.isArray(value) ? value : [value];
+  const out: string[] = [];
+  for (const item of items) {
+    const text = yamlScalarToString(item);
+    if (text) out.push(text);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+// One unreadable post must not drop the rest of the journal or fail the build.
+async function entryFromMarkdownFile(fileName: string): Promise<JournalEntry | null> {
+  if (!fileName.endsWith('.md')) return null;
+  const id = fileName.replace(/\.md$/, '');
+  const fullPath = path.join(journalsDirectory, fileName);
+  try {
+    const fileContents = fs.readFileSync(fullPath, 'utf8');
+    const matterResult = matter(fileContents);
+    const data = matterResult.data ?? {};
+    // A leading fence with no parsed keys means the YAML did not load
+    // (gray-matter sometimes returns the raw file instead of throwing).
+    if (fileContents.trimStart().startsWith('---') && Object.keys(data).length === 0) {
+      console.warn(`[journal] Skipping malformed entry ${fileName}: front matter did not parse.`);
+      return null;
+    }
+    let contentHtml = '';
+    try {
+      contentHtml = await renderMarkdown(matterResult.content);
+    } catch (err) {
+      console.warn(`[journal] Markdown render failed for ${fileName}; using plain text.`, err);
+      contentHtml = escapeHtml(matterResult.content || '');
+    }
+    return {
+      id,
+      content: contentHtml,
+      date: yamlScalarToString(data.date || data.timestamp) ?? new Date().toISOString(),
+      title: yamlScalarToString(data.title) || yamlScalarToString(data.type) || 'Untitled',
+      image_url: yamlScalarToString(data.image_url),
+      media_urls: yamlStringList(data.media_urls),
+      mood: yamlScalarToString(data.mood) ?? null,
+      tags: yamlStringList(data.tags),
+      source: 'local-markdown',
+      visibility: 'live',
+    };
+  } catch (err) {
+    console.warn(`[journal] Skipping malformed entry ${fileName}.`, err);
+    return null;
+  }
+}
+
 export async function getSortedJournalEntries(opts?: JournalReadOptions): Promise<JournalEntry[]> {
   const includeDrafts = !!opts?.includeDrafts;
   const entries: JournalEntry[] = [];
@@ -55,31 +132,9 @@ export async function getSortedJournalEntries(opts?: JournalReadOptions): Promis
   // 1. Load local markdown files first (these are the newest Ep31 content you just created)
   if (fs.existsSync(journalsDirectory)) {
     const fileNames = fs.readdirSync(journalsDirectory);
-    const localEntries = await Promise.all(
-      fileNames.map(async (fileName) => {
-        const id = fileName.replace(/\.md$/, '');
-        const fullPath = path.join(journalsDirectory, fileName);
-        const fileContents = fs.readFileSync(fullPath, 'utf8');
-        const matterResult = matter(fileContents);
-        const contentHtml = await renderMarkdown(matterResult.content);
-
-        const dateVal = matterResult.data.date || matterResult.data.timestamp;
-        return {
-          id,
-          content: contentHtml,
-          date: dateVal
-            ? (dateVal instanceof Date ? dateVal.toISOString() : String(dateVal))
-            : new Date().toISOString(),
-          title: matterResult.data.title || matterResult.data.type || 'Untitled',
-          image_url: matterResult.data.image_url,
-          media_urls: matterResult.data.media_urls,
-          mood: matterResult.data.mood ?? null,
-          tags: Array.isArray(matterResult.data.tags) ? matterResult.data.tags : undefined,
-          source: 'local-markdown',
-          visibility: 'live',
-        } as JournalEntry;
-      })
-    );
+    const localEntries = (
+      await Promise.all(fileNames.map((fileName) => entryFromMarkdownFile(fileName)))
+    ).filter((entry): entry is JournalEntry => entry !== null);
     entries.push(...localEntries);
   }
 
@@ -153,30 +208,12 @@ export async function getJournalEntry(id: string, opts?: JournalReadOptions): Pr
   const includeDrafts = !!opts?.includeDrafts;
 
   // === Priority 1: Local filesystem for brand new / recent entries (most reliable for fresh MD content) ===
-  const fullPath = path.join(journalsDirectory, `${id}.md`);
+  const fileName = `${id}.md`;
+  const fullPath = path.join(journalsDirectory, fileName);
   if (fs.existsSync(fullPath)) {
-    try {
-      const fileContents = fs.readFileSync(fullPath, 'utf8');
-      const matterResult = matter(fileContents);
-      const contentHtml = await renderMarkdown(matterResult.content);
-
-      const dateVal = matterResult.data.date || matterResult.data.timestamp;
-      return {
-        id,
-        content: contentHtml,
-        date: dateVal
-          ? (dateVal instanceof Date ? dateVal.toISOString() : String(dateVal))
-          : new Date().toISOString(),
-        title: matterResult.data.title || matterResult.data.type || 'Untitled',
-        image_url: matterResult.data.image_url,
-        media_urls: matterResult.data.media_urls,
-        mood: matterResult.data.mood ?? null,
-        tags: Array.isArray(matterResult.data.tags) ? matterResult.data.tags : undefined,
-      };
-    } catch (e) {
-      console.error(`[getJournalEntry] Failed to parse local file for ${id}`, e);
-      // fall through to other sources
-    }
+    const local = await entryFromMarkdownFile(fileName);
+    if (local) return local;
+    // Parse failed; fall through to ACMI and Supabase.
   }
 
   // === Priority 2: ACMI (for entries published via the protocol) ===
