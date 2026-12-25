@@ -16,7 +16,24 @@ interface ThoughtProps {
   href: string;
 }
 
+// Last line of defense: a Date (or other non-text value) must never become
+// a React child. The journal loader already stringifies YAML dates.
+function displayText(value: unknown): string {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return '';
+    const iso = value.toISOString();
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso;
+  }
+  if (value == null) return '';
+  return String(value);
+}
+
 export function ThoughtCard({ id, title, excerpt, date, mood, tags = [], imageUrl, href }: ThoughtProps) {
+  const titleText = displayText(title);
+  const excerptText = displayText(excerpt);
+  const dateText = displayText(date);
+  const moodText = displayText(mood);
+  const tagLabels = tags.map(displayText).filter(Boolean);
   return (
     <Link href={href} className="group block">
       <motion.article 
@@ -27,28 +44,28 @@ export function ThoughtCard({ id, title, excerpt, date, mood, tags = [], imageUr
           <div className="relative aspect-[16/9] overflow-hidden bg-black">
             <img 
               src={imageUrl} 
-              alt={title} 
+              alt={titleText} 
               className="absolute inset-0 w-full h-full object-cover grayscale-[0.4] group-hover:grayscale-0 transition-all duration-[1200ms] scale-[1.03] group-hover:scale-100" 
             />
             <div className="absolute inset-0 bg-gradient-to-b from-black/20 to-black/85" />
-            {mood && (
+            {moodText && (
               <div className="absolute top-4 right-4 px-4 py-px text-[10px] font-mono tracking-[2.5px] border border-white/20 bg-black/70 text-folana-neon-cyan rounded-full">
-                {mood}
+                {moodText}
               </div>
             )}
           </div>
         )}
 
         <div className="p-7 flex flex-col flex-1">
-          <time className="font-mono text-xs tracking-[3px] text-folana-text-muted mb-3">{date}</time>
+          <time className="font-mono text-xs tracking-[3px] text-folana-text-muted mb-3">{dateText}</time>
           
-          <h3 className="font-serif text-3xl tracking-[-1.1px] leading-[1.05] text-folana-ink mb-4 group-hover:text-folana-neon-pink transition-colors">{title}</h3>
+          <h3 className="font-serif text-3xl tracking-[-1.1px] leading-[1.05] text-folana-ink mb-4 group-hover:text-folana-neon-pink transition-colors">{titleText}</h3>
           
-          <p className="font-serif italic text-folana-text-secondary/90 text-[15px] leading-snug line-clamp-3 flex-1">{excerpt}</p>
+          <p className="font-serif italic text-folana-text-secondary/90 text-[15px] leading-snug line-clamp-3 flex-1">{excerptText}</p>
 
-          {tags.length > 0 && (
+          {tagLabels.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pt-5">
-              {tags.slice(0, 3).map(tag => (
+              {tagLabels.slice(0, 3).map(tag => (
                 <span key={tag} className="text-[9px] font-mono tracking-[2px] px-2.5 py-px rounded border border-white/10 text-folana-grunge-lace/90">{tag}</span>
               ))}
             </div>

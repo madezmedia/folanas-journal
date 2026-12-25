@@ -102,11 +102,15 @@ function generateContent(dateStr) {
   content += `---\n\n`;
   content += `*This dispatch was generated and published autonomously by the Folana CNS. The frequency is yours to shape.*\n`;
 
+  // Quote every scalar. An unquoted YYYY-MM-DD is a YAML timestamp, and
+  // gray-matter turns it into a Date that crashes the Next.js build.
+  const yamlScalar = (value) => JSON.stringify(value == null ? '' : String(value));
   const header = '---\n' + Object.entries(frontmatter).map(([k, v]) => {
     if (Array.isArray(v)) {
-      return `${k}:\n${v.map(i => `  - ${typeof i === 'string' ? i : `'${i}'`}`).join('\n')}`;
+      if (v.length === 0) return `${k}: []`;
+      return `${k}:\n${v.map(i => `  - ${yamlScalar(i)}`).join('\n')}`;
     }
-    return `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`;
+    return `${k}: ${yamlScalar(v)}`;
   }).join('\n') + '\n---\n\n';
 
   return header + content;
